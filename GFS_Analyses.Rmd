@@ -1,37 +1,91 @@
 ---
 title: "GFS_Analyses"
 output: html_document
-date: "2026-10-01"
+date: "2026-11-26"
 ---
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
 
-# load libraries 
 library(tidyverse)
-library(haven)
 library(lavaan)
+library(here)
+library(haven)
 
-# load in cleaned data
-demo <- readRDS("/Users/anaellegackiere/Desktop/SRHandWB/gfs_clean_perturbed.RDS")
+gfs_us <- readRDS(here("data", "GFS", "gfs_clean_US_Y1_Y3.RDS"))
+gfs_22 <- readRDS(here("data", "GFS", "gfs_clean_22countries_Y1_Y3.RDS"))
 ```
 
-# Demonstration with Swedish Perturbed Data
+# Path Model US
+
+## centering
 ```{r}
-path_model <- '
+center <- function(x) x - mean(x, na.rm = TRUE)
+
+gfs_us <- gfs_us %>%
+  mutate(
+    PHYSICAL_HLTH_c     = center(PHYSICAL_HLTH_Y1),
+    AGE_c               = center(AGE) / 10,          # centered, in decades
+    SUBJECTIVE_INCOME_c = center(SUBJECTIVE_INCOME_Y1),
+    EXPECT_GOOD_c       = center(EXPECT_GOOD_Y1),
+    EXTRAVERSION_c      = center(EXTRAVERSION),
+    NEUROTICISM_c       = center(NEUROTICISM),
+    CONSCIENTIOUSNESS_c = center(CONSCIENTIOUSNESS),
+    # Derived terms from centered variables
+    AGE_c2    = AGE_c^2,
+    SRH_x_AGE = PHYSICAL_HLTH_c * AGE_c
+  )
+
+#sanity check
+gfs_us %>%
+  summarise(across(ends_with("_c"), ~ round(mean(.x, na.rm = TRUE), 10)))
+```
+# correlations
+```{r}
+#zero-order correlations among the key variables
+gfs_us %>%
+  select(EXPECT_GOOD_Y1, WB_FIVEYRS_Y1, WB_TODAY_Y1, PHYSICAL_HLTH_Y1) %>%
+  cor(use = "pairwise.complete.obs") %>%
+  round(2)
+
+#partial correlation (optimism with expected WB, holding current WB constant)
+gfs_us %>%
+  select(EXPECT_GOOD_Y1, WB_FIVEYRS_Y1, WB_TODAY_Y1) %>%
+  drop_na() %>%
+  {cor(resid(lm(EXPECT_GOOD_Y1 ~ WB_TODAY_Y1, data = .)),
+       resid(lm(WB_FIVEYRS_Y1  ~ WB_TODAY_Y1, data = .)))}
+```
+
+## model 
+```{r}
+#simple-slope ages (prereg: 31, 55, 75)
+mean_age <- mean(gfs_us$AGE, na.rm = TRUE)
+a31 <- (31 - mean_age) / 10
+a55 <- (55 - mean_age) / 10
+a75 <- (75 - mean_age) / 10
+
+path_model <- paste0('
   # Current WB
-  WB_TODAY ~ h1*PHYSICAL_HLTH_c + AGE_c + AGE_c2 + h3a*SRH_x_AGE +
-             EXTRAVERSION_c + NEUROTICISM_c + EXPECT_GOOD_c +
-             CONSCIENTIOUSNESS_c + FEMALE + SUBJECTIVE_INCOME_c
+  WB_TODAY_Y1 ~ h1*PHYSICAL_HLTH_c + AGE_c + AGE_c2 + h3a*SRH_x_AGE +
+                EXTRAVERSION_c + NEUROTICISM_c + EXPECT_GOOD_c +
+                CONSCIENTIOUSNESS_c + FEMALE + SUBJECTIVE_INCOME_c
 
   # Expected WB
-  WB_FIVEYRS ~ h2*PHYSICAL_HLTH_c + WB_TODAY + AGE_c + AGE_c2 + h3b*SRH_x_AGE +
-               EXTRAVERSION_c + NEUROTICISM_c + EXPECT_GOOD_c +
-               CONSCIENTIOUSNESS_c + FEMALE + SUBJECTIVE_INCOME_c
-'
+  WB_FIVEYRS_Y1 ~ h2*PHYSICAL_HLTH_c + WB_TODAY_Y1 + AGE_c + AGE_c2 + h3b*SRH_x_AGE +
+                  EXTRAVERSION_c + NEUROTICISM_c + EXPECT_GOOD_c +
+                  CONSCIENTIOUSNESS_c + FEMALE + SUBJECTIVE_INCOME_c
+
+  # Simple slopes of SRH at ages 31, 55, 75 (H3)
+  ss_cur_31 := h1 + h3a*', a31, '
+  ss_cur_55 := h1 + h3a*', a55, '
+  ss_cur_75 := h1 + h3a*', a75, '
+  ss_exp_31 := h2 + h3b*', a31, '
+  ss_exp_55 := h2 + h3b*', a55, '
+  ss_exp_75 := h2 + h3b*', a75, '
+')
 
 fit_path <- sem(path_model,
-                data      = demo,
+                data      = gfs_us,
                 estimator = "MLR",
                 missing   = "ml.x")
 
@@ -39,17 +93,102 @@ summary(fit_path, standardized = TRUE, rsquare = TRUE)
 ```
 
 ```{r}
-# Hypothesis tests, unstandardized (h3)
+# unstandardized 
 parameterEstimates(fit_path) %>%
   filter(label %in% c("h1", "h2", "h3a", "h3b")) %>%
   select(label, lhs, rhs, est, se, z, pvalue, ci.lower, ci.upper)
 
-# Standardized
+# Simple slopes
+parameterEstimates(fit_path) %>%
+  filter(op == ":=") %>%
+  select(label, est, se, pvalue, ci.lower, ci.upper)
+
+# Standardized 
 standardizedSolution(fit_path) %>%
   filter(op == "~") %>%
-  select(lhs, rhs, est.std, se, pvalue)
+  select(lhs, rhs, est.std, se, pvalue, ci.lower, ci.upper)
+
+# R-squared per equation (what we report instead of fit indices)
+lavInspect(fit_path, "r2")
 ```
 
 
 
 
+H1 (confirmatory): supported. SRH was positively associated with current WB
+(b = 0.222, SE = 0.005, p < .001, β = .249).
+
+H2 (confirmatory): supported but small. Controlling for current WB, SRH was positively associated with expected WB (b = 0.081, SE = 0.005, p < .001, β = .081). 
+
+H3 (exploratory): Both SRH × Age interactions were significant (interpreted from unstandardized estimates and simple slopes):
+
+Current WB: b = 0.015, p < .001. The SRH slope increased with age (age 31: 0.178; age 55: 0.215; age 75: 0.246) which is opposite to the tentative expectation that it would weaken.
+
+Expected WB: b = 0.049, p < .001, in the tentatively expected direction. The SRH slope was negative at age 31 (−0.059), and positive at 55 (0.059) and 75 (0.158). Note that we control for current so his slope reflects SRH's association with expected WB beyond current WB.
+
+Variance explained: R² = .489 (current WB), .587 (expected WB).
+
+Notes:
+Standardized simple slopes are not reported, since standardized estimates that involve the product term are not interpretable.
+
+In the current WB equation, subjective income (β = .311) and optimism (β = .290) had the largest standardized associations, both larger than SRH. Optimism is also conceptually close to expected WB, so it may absorb part of the SRH effect in the H2 equation.The preregistered exploratory model without personality covariates addresses this (see later chunks)
+
+# per prereg exploratory version of model without expect good variable
+```{r}
+path_model_no_opt <- paste0('
+  WB_TODAY_Y1 ~ h1*PHYSICAL_HLTH_c + AGE_c + AGE_c2 + h3a*SRH_x_AGE +
+                EXTRAVERSION_c + NEUROTICISM_c +
+                CONSCIENTIOUSNESS_c + FEMALE + SUBJECTIVE_INCOME_c
+
+  WB_FIVEYRS_Y1 ~ h2*PHYSICAL_HLTH_c + WB_TODAY_Y1 + AGE_c + AGE_c2 + h3b*SRH_x_AGE +
+                  EXTRAVERSION_c + NEUROTICISM_c +
+                  CONSCIENTIOUSNESS_c + FEMALE + SUBJECTIVE_INCOME_c
+
+  ss_cur_31 := h1 + h3a*', a31, '
+  ss_cur_55 := h1 + h3a*', a55, '
+  ss_cur_75 := h1 + h3a*', a75, '
+  ss_exp_31 := h2 + h3b*', a31, '
+  ss_exp_55 := h2 + h3b*', a55, '
+  ss_exp_75 := h2 + h3b*', a75, '
+')
+
+fit_no_opt <- sem(path_model_no_opt,
+                  data      = gfs_us,
+                  estimator = "MLR",
+                  missing   = "ml.x")
+summary(fit_no_opt, standardized = TRUE, rsquare = TRUE)
+```
+
+```{r}
+compare_fits <- function(fit, model_name) {
+  ests <- parameterEstimates(fit) %>%
+    as_tibble() %>%
+    filter(label %in% c("h1", "h2", "h3a", "h3b") | op == ":=") %>%
+    select(label, est, ci.lower, ci.upper, pvalue)
+  stds <- standardizedSolution(fit) %>%
+    as_tibble() %>%
+    filter(label %in% c("h1", "h2")) %>%
+    select(label, beta = est.std)
+  left_join(ests, stds, by = "label") %>% mutate(model = model_name)
+}
+
+bind_rows(compare_fits(fit_path,   "Primary (with optimism)"),
+          compare_fits(fit_no_opt, "Without optimism")) %>%
+  arrange(label, model) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3))) %>%
+  print(n = Inf)
+
+lavInspect(fit_no_opt, "r2")
+```
+
+Given that optimism correlated with both SRH (r = .41) and expected WB beyond current WB (partial r = .24), and could act either as a confounder or as a pathway through which health shapes expectations, I re-estimate the model without it as an exploratory sensitivity analysis. H2 remains supported (β = .115 vs. .081). The size but not the direction or significance of the SRH–expected WB association depends on whether optimism is controlled.
+
+
+# prereg exploratory without ALL personality variables
+
+
+
+
+
+
+# Path Model all countries

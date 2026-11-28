@@ -1,7 +1,7 @@
 ---
-title: "data_cleaning_GFS"
+title: "Data_Cleaning_GFS"
 output: html_document
-date: "2026-10-01"
+date: "2026-11-19"
 ---
 
 ```{r setup, include=FALSE}
@@ -10,13 +10,18 @@ knitr::opts_chunk$set(echo = TRUE)
 # load libraries 
 library(tidyverse)
 library(haven)
+library(readr)
+library(lubridate)
+library(here)
 
-# read files
-myDemo <- readRDS("/Users/anaellegackiere/Desktop/SRHandWB/data/GFS/gfs_sweden_w1_perturbed_randomized_sample.RDS")
-
+myDF <- read_csv(here("data", "GFS", "gfs_all_countries_Y1_Y2_Y3.csv"))
 ```
 
-# Cleaning Demo (Sweden Sample)
+```{r}
+head(myDF)
+```
+
+# Cleaning
 
 Our variables of interest are:
 WB_TODAY
@@ -32,162 +37,172 @@ CONSCIENTIOUSNESS: TRAITS3 and TRAITS8
 COUNTRY
 
 ```{r}
-myDemo_sub <- myDemo %>%
-  select(COUNTRY,
-         WB_TODAY,
-         WB_FIVEYRS,
-         PHYSICAL_HLTH,
-         EXPECT_GOOD,
+myDF_sub <- myDF %>%
+  select(ID,
+         COUNTRY,
          GENDER,
-         INCOME_FEELINGS,
-         AGE,
-         TRAITS1, TRAITS6, # extraversion
-         TRAITS4, TRAITS9, # neuroticism
-         TRAITS3, TRAITS8) # conscientiousness
+         WB_TODAY_Y1,
+         WB_TODAY_Y2,
+         WB_TODAY_Y3,
+         WB_FIVEYRS_Y1,
+         WB_FIVEYRS_Y2,
+         WB_FIVEYRS_Y3,
+         PHYSICAL_HLTH_Y1,
+         PHYSICAL_HLTH_Y2,
+         PHYSICAL_HLTH_Y3,
+         EXPECT_GOOD_Y1,
+         EXPECT_GOOD_Y2,
+         EXPECT_GOOD_Y3,
+         INCOME_FEELINGS_Y1,
+         INCOME_FEELINGS_Y2,
+         INCOME_FEELINGS_Y3,
+         AGE_Y1,
+         AGE_Y2,
+         AGE_Y3,
+         TRAITS1_Y1, TRAITS6_Y1, # extraversion
+         TRAITS4_Y1, TRAITS9_Y1, # neuroticism
+         TRAITS3_Y1, TRAITS8_Y1) # conscientiousness
 
-dim(myDemo_sub)
-glimpse(myDemo_sub)
+#confirm IDs one row per person and store as text
+stopifnot(n_distinct(myDF_sub$ID) == nrow(myDF_sub))
+myDF_sub <- myDF_sub %>%
+  mutate(ID = format(ID, scientific = FALSE, trim = TRUE))
+
+dim(myDF_sub)  
+glimpse(myDF_sub)
 ```
+
 
 ```{r}
 # recode nonsubstantive responses to NA
-recode_missing <- function(x, codes = c(-98, 98, 99)) {
+
+recode_missing <- function(x, codes = c(-98, 98, 99)) {   # skipped, DK, refused
   x <- zap_labels(x)
   x[x %in% codes] <- NA
   x
 }
 
-myDemo_clean <- myDemo_sub %>%
+zero_ten <- "^(WB_TODAY|WB_FIVEYRS|PHYSICAL_HLTH|EXPECT_GOOD)_Y[123]$"
+
+myDF_clean <- myDF_sub %>%
   mutate(
-    across(c(WB_TODAY, WB_FIVEYRS, PHYSICAL_HLTH, EXPECT_GOOD,
+    across(c(matches(zero_ten), starts_with("INCOME_FEELINGS_Y"),
              GENDER, starts_with("TRAITS")),
            recode_missing),
-    INCOME_FEELINGS = recode_missing(INCOME_FEELINGS, c(-98, 5, 6)),
-    AGE             = recode_missing(AGE, c(-98, 100, 101)),
-    COUNTRY         = zap_labels(COUNTRY)
+    across(starts_with("AGE_Y"), ~ recode_missing(.x, c(-998, 998, 999)))  # skipped, DK, refused
   ) %>%
+  # Out-of-range values -> NA
   mutate(
-    across(c(WB_TODAY, WB_FIVEYRS, PHYSICAL_HLTH, EXPECT_GOOD),
-           ~ if_else(between(.x, 0, 10), .x, NA)),
-    across(starts_with("TRAITS"), ~ if_else(between(.x, 1, 7), .x, NA)),
-    INCOME_FEELINGS = if_else(between(INCOME_FEELINGS, 1, 4), INCOME_FEELINGS, NA),
-    AGE = if_else(between(AGE, 18, 99), AGE, NA)
+    across(matches(zero_ten),                ~ if_else(between(.x, 0, 10),  .x, NA)),
+    across(starts_with("TRAITS"),            ~ if_else(between(.x, 1, 7),   .x, NA)),
+    across(starts_with("INCOME_FEELINGS_Y"), ~ if_else(between(.x, 1, 4),   .x, NA)),
+    across(starts_with("AGE_Y"),             ~ if_else(between(.x, 18, 99), .x, NA))
   ) %>%
+  # Gender exclusion for prereg: male/female only
   filter(GENDER %in% c(1, 2)) %>%
   mutate(FEMALE = as.integer(GENDER == 2))
+
+# Exclusion log
+count(myDF_sub, GENDER)
+c(before = nrow(myDF_sub), after = nrow(myDF_clean))
 ```
 
 # Reverse Coding
 
 ```{r}
-myDemo_clean <- myDemo_clean %>%
+# note that higher is more of the construct
+myDF_clean <- myDF_clean %>%
   mutate(
-    SUBJECTIVE_INCOME = 5 - INCOME_FEELINGS,# higher = better
-    TRAITS1_r = 8 - TRAITS1, # extraverted, enthusiastic
-    TRAITS4_r = 8 - TRAITS4, # anxious, easily upset
-    TRAITS3_r = 8 - TRAITS3  # dependable, self-disciplined
+    across(starts_with("INCOME_FEELINGS_Y"), ~ 5 - .x,
+           .names = "{sub('INCOME_FEELINGS', 'SUBJECTIVE_INCOME', .col)}"),
+    TRAITS1_Y1_r = 8 - TRAITS1_Y1,   # extraverted, enthusiastic
+    TRAITS4_Y1_r = 8 - TRAITS4_Y1,   # anxious, easily upset
+    TRAITS3_Y1_r = 8 - TRAITS3_Y1    # dependable, self-disciplined
   )
 
-count(myDemo_clean, INCOME_FEELINGS, SUBJECTIVE_INCOME)
-count(myDemo_clean, TRAITS1, TRAITS1_r)
-count(myDemo_clean, TRAITS4, TRAITS4_r)
-count(myDemo_clean, TRAITS3, TRAITS3_r)
+# Checks: clean 1-to-1 mappings, NA -> NA
+count(myDF_clean, INCOME_FEELINGS_Y1, SUBJECTIVE_INCOME_Y1)
+count(myDF_clean, INCOME_FEELINGS_Y2, SUBJECTIVE_INCOME_Y2)
+count(myDF_clean, INCOME_FEELINGS_Y3, SUBJECTIVE_INCOME_Y3)
+count(myDF_clean, TRAITS1_Y1, TRAITS1_Y1_r)
+count(myDF_clean, TRAITS4_Y1, TRAITS4_Y1_r)
+count(myDF_clean, TRAITS3_Y1, TRAITS3_Y1_r)
 ```
 
-# Scale/Index
-```{r}
 
-#TIPI scale construction (higher = more of the trait)
-myDemo_clean <- myDemo_clean %>%
+```{r}
+# TIPI scales. Note that Wave 1 only; NA if either item missing
+myDF_clean <- myDF_clean %>%
   mutate(
-    EXTRAVERSION      = (TRAITS1_r + TRAITS6) / 2,   # extraverted (r) + reserved
-    NEUROTICISM       = (TRAITS4_r + TRAITS9) / 2,   # anxious (r) + calm
-    CONSCIENTIOUSNESS = (TRAITS3_r + TRAITS8) / 2    # dependable (r) + disorganized
+    EXTRAVERSION      = (TRAITS1_Y1_r + TRAITS6_Y1) / 2,# extraverted r + reserved
+    NEUROTICISM       = (TRAITS4_Y1_r + TRAITS9_Y1) / 2,   # anxious r + calm
+    CONSCIENTIOUSNESS = (TRAITS3_Y1_r + TRAITS8_Y1) / 2    # dependable r + disorganized
   )
-```
 
-```{r}
-myDemo_clean %>%
+# sanity check
+myDF_clean %>%
   select(EXTRAVERSION, NEUROTICISM, CONSCIENTIOUSNESS) %>%
   summary()
 
-# Scale missingness
-myDemo_clean %>%
-  summarise(across(c(EXTRAVERSION, NEUROTICISM, CONSCIENTIOUSNESS),
-                   ~ round(mean(is.na(.x)), 3)))
+# Inter-item correlations (for pub report)
+myDF_clean %>% summarise(
+  r_extraversion      = cor(TRAITS1_Y1_r, TRAITS6_Y1, use = "complete.obs"),
+  r_neuroticism       = cor(TRAITS4_Y1_r, TRAITS9_Y1, use = "complete.obs"),
+  r_conscientiousness = cor(TRAITS3_Y1_r, TRAITS8_Y1, use = "complete.obs"))
 
-# Inter-item correlations
-myDemo_clean %>%
-  summarise(
-    r_extraversion      = cor(TRAITS1_r, TRAITS6, use = "complete.obs"),
-    r_neuroticism       = cor(TRAITS4_r, TRAITS9, use = "complete.obs"),
-    r_conscientiousness = cor(TRAITS3_r, TRAITS8, use = "complete.obs")
-  )
-```
-# Centering
-```{r}
-# grand-mean centering (single-country models)
-center <- function(x) x - mean(x, na.rm = TRUE)
-
-myDemo_clean <- myDemo_clean %>%
+# Baseline age and age groups for multigroup RI-CLPM
+myDF_clean <- myDF_clean %>%
   mutate(
-    AGE_c               = center(AGE),
-    PHYSICAL_HLTH_c     = center(PHYSICAL_HLTH),
-    SUBJECTIVE_INCOME_c = center(SUBJECTIVE_INCOME),
-    EXPECT_GOOD_c       = center(EXPECT_GOOD),
-    EXTRAVERSION_c      = center(EXTRAVERSION),
-    NEUROTICISM_c       = center(NEUROTICISM),
-    CONSCIENTIOUSNESS_c = center(CONSCIENTIOUSNESS)
-  ) %>%
-  # derived terms from centered variables
-  mutate(
-    AGE_c2          = AGE_c^2,
-    SRH_x_AGE       = PHYSICAL_HLTH_c * AGE_c
+    AGE = AGE_Y1,   # baseline age, used in all models
+    AGE_GROUP = factor(case_when(
+      AGE_Y1 <= 44 ~ "Young (18-44)",
+      AGE_Y1 <= 64 ~ "Middle (45-64)",
+      AGE_Y1 >= 65 ~ "Older (65+)"
+    ), levels = c("Young (18-44)", "Middle (45-64)", "Older (65+)"))
   )
 
-# note, if lavaan can't estimate with age as continuous will use age in decades, centered
-#AGE_c   = center(AGE) / 10,   
-#AGE_c2  = AGE_c^2,
-#SRH_x_AGE = PHYSICAL_HLTH_c * AGE_c
-
-```
-
-```{r}
-# centering verification
-myDemo_clean %>%
-  summarise(across(ends_with("_c"), ~ mean(.x, na.rm = TRUE))) %>%
-  round(10)
-
-sd(myDemo_clean$AGE, na.rm = TRUE); sd(myDemo_clean$AGE_c, na.rm = TRUE)
-
-# save RDS
-saveRDS(myDemo_clean, "gfs_clean_perturbed.RDS")
-```
-
-# Age group construction for multigroup RI-CLPM
-
-```{r}
-myDemo_clean <- myDemo_clean %>%
-  mutate(
-    AGE_GROUP = case_when(
-      AGE >= 18 & AGE <= 44 ~ "Young (18-44)",
-      AGE >= 45 & AGE <= 64 ~ "Middle (45-64)",
-      AGE >= 65             ~ "Older (65+)"
-    ),
-    AGE_GROUP = factor(AGE_GROUP,
-                       levels = c("Young (18-44)", "Middle (45-64)", "Older (65+)"))
-  )
-
-count(myDemo_clean, AGE_GROUP)
-
-myDemo_clean %>%
+#sanity check
+myDF_clean %>%
   group_by(AGE_GROUP) %>%
-  summarise(min_age = min(AGE), max_age = max(AGE), n = n())
+  summarise(n = n(), min_age = min(AGE_Y1), max_age = max(AGE_Y1))
+```
+# Check inter-item correlations by country
 
-saveRDS(myDemo_clean, "gfs_clean_perturbed.RDS")
+```{r}
+myDF_clean %>%
+  group_by(COUNTRY) %>%
+  summarise(
+    n       = n(),
+    r_extra = cor(TRAITS1_Y1_r, TRAITS6_Y1, use = "complete.obs"),
+    r_neuro = cor(TRAITS4_Y1_r, TRAITS9_Y1, use = "complete.obs"),
+    r_consc = cor(TRAITS3_Y1_r, TRAITS8_Y1, use = "complete.obs")
+  ) %>%
+  arrange(r_extra)
 ```
 
 
-# Real GFS (W1-3) Cleaning
+```{r}
+myDF %>%
+  filter(COUNTRY %in% c(22, 25)) %>%            # U.S. vs China for comparison
+  mutate(across(starts_with("DOI_ANNUAL"), mdy)) %>%
+  group_by(COUNTRY) %>%
+  summarise(across(starts_with("DOI_ANNUAL"),
+                   list(first = ~ min(.x, na.rm = TRUE),
+                        last  = ~ max(.x, na.rm = TRUE))))
+```
+China was surveyed on a different schedule (Wave 1 fielded March–April 2024, versus 2022–2023 for the other countries). We will exclude it from the preregistered cross-national analyses.
+# Save as .RDS
+```{r}
+# 22 preregistered countries (China excluded)
+gfs_22 <- myDF_clean %>% filter(COUNTRY != 25)
+saveRDS(gfs_22, here("data", "GFS", "gfs_clean_22countries_Y1_Y3.RDS"))
+
+# U.S. only
+gfs_us <- myDF_clean %>% filter(COUNTRY == 22)
+saveRDS(gfs_us, here("data", "GFS", "gfs_clean_US_Y1_Y3.RDS"))
+```
+
+
+
 
 
