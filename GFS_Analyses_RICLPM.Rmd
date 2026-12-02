@@ -14,6 +14,11 @@ library(haven)
 library(restriktor)
 library(lme4)
 
+# for power analysis 
+library(powRICLPM)
+library(future)
+library(progressr)
+
 gfs_us_RICLPM <- readRDS(here("data", "GFS", "gfs_clean_US_Y1_Y3.RDS"))
 gfs_22_RICLPM <- readRDS(here("data", "GFS", "gfs_clean_22countries_Y1_Y3.RDS"))
 ```
@@ -21,6 +26,7 @@ gfs_22_RICLPM <- readRDS(here("data", "GFS", "gfs_clean_22countries_Y1_Y3.RDS"))
 Refer to Mulder & Hamaker for code specifying the models:
 https://jeroendmulder.github.io/RI-CLPM/lavaan.html
 
+# US ONLY ANALYSES 
 # Attrition Comparison
 ```{r}
 attrition <- gfs_us_RICLPM %>%
@@ -44,10 +50,10 @@ mean(attrition$w3)
 Mean attrition: .667
 
 
-# Intra Class Correlations
+# Intraclass Correlation Coefficients
 ```{r}
 long <- gfs_us_RICLPM %>%
-  select(ID, matches("^(PHYSICAL_HLTH|WB_TODAY|WB_FIVEYRS)_Y[123]$")) %>%
+  select(ID, matches("^(PHYSICAL_HLTH|WB_TODAY|SUBJECTIVE_INCOME|WB_FIVEYRS)_Y[123]$")) %>%
   pivot_longer(-ID, names_to = c("construct", "wave"),
                names_pattern = "(.*)_Y(\\d)", values_to = "value")
 
@@ -60,14 +66,65 @@ long %>%
   })
 ```
 
-
+All three are below the pre-registered .80 threshold. We can thus model at the between- and within-personlevel. For subjective income, it will be decomposed into a random intercept and within-person components such that the within-person components predict the within-person components of SRH, current WB, and expected WB at the same wave
 
 # Power Analysis 
+see extension: https://jeroendmulder.github.io/powRICLPM/
+
+Some info:
+This is a bivariate approximation of the trivariate model
+I'm assuming autoregressive effects of .30, within-wave correlation of .30, and random-intercept correlation of .50
+
+```{r}
+plan(multisession, workers = 2) #i'm doing 2 on my mac but can be adjusted
+
+cl_values <- c(0.02, 0.03, 0.04, 0.05) #(just some standardized cross-lagged effects to test)
+
+power_runs <- map(cl_values, function(cl) {
+  # A = SRH, B = current WB; columns = predictors, rows = outcomes
+  Phi <- matrix(c(0.30, cl,
+                  cl,   0.30), ncol = 2, byrow = TRUE)
+  with_progress(
+    powRICLPM(
+      sample_size = c(5100, 25300),   #for young group and for full US based on attrition
+      time_points = 3,
+      ICC         = 0.73, #i'm using the SRH ICC just to be safe 
+      RI_cor      = 0.5,
+      Phi         = Phi,
+      within_cor  = 0.3,
+      constraints = "lagged", #for prereg I'm assuming lagged paths equal across waves
+      reps        = 500,
+      seed        = 2026
+    )
+  )
+})
+names(power_runs) <- paste0("cl_", cl_values)
+
+#this gives power for the SRH -> WB path at each effect size
+map(power_runs, ~ summary(.x, parameter = "wB2~wA1"))
+
+saveRDS(power_runs, here("output", "power_riclpm.RDS"))
+```
+
+Ok, based on the power analysis, the design has 80% power to detect a standardized cross-lagged effect of about .03, and 80% power to support H4a/H4b under the preregistered criterion (95% CI above .03) if the true effect is about .065 or larger. Unfortunately, power is quite weak for the younger age.
+
+# RI-CLPM Prep based on pre-reg
+```{r}
+center <- function(x) x - mean(x, na.rm = TRUE)
+
+gfs_us_RICLPM <- gfs_us_RICLPM %>%
+  mutate(
+    AGE_c               = center(AGE) / 10, 
+    EXTRAVERSION_c      = center(EXTRAVERSION),
+    NEUROTICISM_c       = center(NEUROTICISM),
+    CONSCIENTIOUSNESS_c = center(CONSCIENTIOUSNESS),
+    EXPECT_GOOD_c       = center(EXPECT_GOOD_Y1)
+  )
+```
+
+# RI-CLPM Trivariate Model 
 
 
-# US only RI-CLPM
-
-# RI-CLPM Prep
 
 # note to self: low-key....maybe we COULD technically use RI-CLPM for MIDUS hmm.......
 
@@ -169,4 +226,10 @@ GORICA_H1 <- goric(
 
 GORICA_H1
 ```
+
+
+# Cross-national Analyses
+
+
+
 
