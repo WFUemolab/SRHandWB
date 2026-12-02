@@ -1,0 +1,172 @@
+---
+title: "GFS_Analyses_RICLPM"
+output: html_document
+date: "2026-12-01"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(tidyverse)
+library(lavaan)
+library(here)
+library(haven)
+library(restriktor)
+library(lme4)
+
+gfs_us_RICLPM <- readRDS(here("data", "GFS", "gfs_clean_US_Y1_Y3.RDS"))
+gfs_22_RICLPM <- readRDS(here("data", "GFS", "gfs_clean_22countries_Y1_Y3.RDS"))
+```
+
+Refer to Mulder & Hamaker for code specifying the models:
+https://jeroendmulder.github.io/RI-CLPM/lavaan.html
+
+# Attrition Comparison
+```{r}
+attrition <- gfs_us_RICLPM %>%
+  mutate(w3 = if_any(c(WB_TODAY_Y3, WB_FIVEYRS_Y3, PHYSICAL_HLTH_Y3), ~ !is.na(.x)))
+
+attrition %>%
+  select(w3, PHYSICAL_HLTH_Y1, WB_TODAY_Y1, WB_FIVEYRS_Y1, AGE, FEMALE,
+         SUBJECTIVE_INCOME_Y1, EXTRAVERSION, NEUROTICISM, CONSCIENTIOUSNESS, EXPECT_GOOD_Y1) %>%
+  pivot_longer(-w3) %>%
+  group_by(name) %>%
+  summarise(
+    mean_stayed  = mean(value[w3],  na.rm = TRUE),
+    mean_dropped = mean(value[!w3], na.rm = TRUE),
+    d = (mean_stayed - mean_dropped) / sd(value, na.rm = TRUE)
+  ) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2)))
+
+mean(attrition$w3)  
+```
+
+Mean attrition: .667
+
+
+# Intra Class Correlations
+```{r}
+long <- gfs_us_RICLPM %>%
+  select(ID, matches("^(PHYSICAL_HLTH|WB_TODAY|WB_FIVEYRS)_Y[123]$")) %>%
+  pivot_longer(-ID, names_to = c("construct", "wave"),
+               names_pattern = "(.*)_Y(\\d)", values_to = "value")
+
+long %>%
+  group_by(construct) %>%
+  group_modify(~ {
+    m  <- lmer(value ~ 1 + (1 | ID), data = .x)
+    vc <- as.data.frame(VarCorr(m))
+    tibble(icc = vc$vcov[1] / sum(vc$vcov))
+  })
+```
+
+
+
+# Power Analysis 
+
+
+# US only RI-CLPM
+
+# RI-CLPM Prep
+
+# note to self: low-key....maybe we COULD technically use RI-CLPM for MIDUS hmm.......
+
+
+
+
+
+
+
+# For Much Later: Gorica
+(this is the baseline code to be edited)
+
+```{r}
+# R package for testing of linear (in)equality restrictions on parameters in linear models
+library(restriktor)
+
+# Informative hypothesis about cross-lagged effects (using parameter labels in model)
+H1 <- "abs(b2) < abs(c2); abs(b3) < abs(c3); 
+       abs(b4) < abs(c4); abs(b5) < abs(c5)" 
+
+# Fit RI-CLPM
+RICLPM_H1 <- '
+  # Create between components (random intercepts)
+  RIx =~ 1*x1 + 1*x2 + 1*x3 + 1*x4 + 1*x5
+  RIy =~ 1*y1 + 1*y2 + 1*y3 + 1*y4 + 1*y5
+  
+  # Create within-person centered variables
+  wx1 =~ 1*x1
+  wx2 =~ 1*x2
+  wx3 =~ 1*x3 
+  wx4 =~ 1*x4
+  wx5 =~ 1*x5
+  
+  wy1 =~ 1*y1
+  wy2 =~ 1*y2
+  wy3 =~ 1*y3
+  wy4 =~ 1*y4
+  wy5 =~ 1*y5
+
+  # Estimate lagged effects between within-person centered variables
+  wx2 ~ a2*wx1 + b2*wy1 
+  wy2 ~ c2*wx1 + d2*wy1
+  
+  wx3 ~ a3*wx2 + b3*wy2
+  wy3 ~ c3*wx2 + d3*wy2
+  
+  wx4 ~ a4*wx3 + b4*wy3
+  wy4 ~ c4*wx3 + d4*wy3
+  
+  wx5 ~ a5*wx4 + b5*wy4
+  wy5 ~ c5*wx4 + d5*wy4
+
+  # Estimate covariance between within-person centered variables at first wave
+  wx1 ~~ wy1 # Covariance
+  
+  # Estimate covariances between residuals of within-person centered variables 
+  # (i.e., innovations)
+  wx2 ~~ wy2
+  wx3 ~~ wy3
+  wx4 ~~ wy4
+  wx5 ~~ wy5
+  
+  # Estimate variance and covariance of random intercepts
+  RIx ~~ RIx
+  RIy ~~ RIy
+  RIx ~~ RIy
+
+  # Estimate (residual) variance of within-person centered variables
+  wx1 ~~ wx1 # Variances
+  wy1 ~~ wy1 
+  wx2 ~~ wx2 # Residual variances
+  wy2 ~~ wy2 
+  wx3 ~~ wx3 
+  wy3 ~~ wy3 
+  wx4 ~~ wx4 
+  wy4 ~~ wy4 
+  wx5 ~~ wx5
+  wy5 ~~ wy5
+'
+
+fit_H1 <- lavaan(
+  model = RICLPM_H1,
+  data = dat, 
+  missing = "ML", 
+  meanstructure = TRUE, 
+  int.ov.free = TRUE
+)
+
+summary(fit_H1, standardized = TRUE)
+
+# Compute GORICA values and weights (use `standardized = TRUE`)
+GORICA_H1 <- goric(
+  fit_H1, 
+  standardized = TRUE,
+  hypotheses = list(H1ws.l = H1), 
+  comparison = "complement", # Test informative hypothesis versus its complement
+  type = "gorica"
+)
+
+GORICA_H1
+```
+

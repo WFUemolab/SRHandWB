@@ -16,6 +16,8 @@ gfs_us <- readRDS(here("data", "GFS", "gfs_clean_US_Y1_Y3.RDS"))
 gfs_22 <- readRDS(here("data", "GFS", "gfs_clean_22countries_Y1_Y3.RDS"))
 ```
 
+These are the cross-sectional analyses for the GFS. 
+
 # Path Model US
 
 ## centering
@@ -115,7 +117,7 @@ lavInspect(fit_path, "r2")
 
 
 
-H1 (confirmatory): supported. SRH was positively associated with current WB
+H1 (confirmatory): supported. SRH positively associated with current WB
 (b = 0.222, SE = 0.005, p < .001, β = .249).
 
 H2 (confirmatory): supported but small. Controlling for current WB, SRH was positively associated with expected WB (b = 0.081, SE = 0.005, p < .001, β = .081). 
@@ -183,12 +185,485 @@ lavInspect(fit_no_opt, "r2")
 
 Given that optimism correlated with both SRH (r = .41) and expected WB beyond current WB (partial r = .24), and could act either as a confounder or as a pathway through which health shapes expectations, I re-estimate the model without it as an exploratory sensitivity analysis. H2 remains supported (β = .115 vs. .081). The size but not the direction or significance of the SRH–expected WB association depends on whether optimism is controlled.
 
-
 # prereg exploratory without ALL personality variables
+```{r}
+path_model_no_pers <- paste0('
+  WB_TODAY_Y1 ~ h1*PHYSICAL_HLTH_c + AGE_c + AGE_c2 + h3a*SRH_x_AGE +
+                FEMALE + SUBJECTIVE_INCOME_c
+
+  WB_FIVEYRS_Y1 ~ h2*PHYSICAL_HLTH_c + WB_TODAY_Y1 + AGE_c + AGE_c2 + h3b*SRH_x_AGE +
+                  FEMALE + SUBJECTIVE_INCOME_c
+
+  ss_cur_31 := h1 + h3a*', a31, '
+  ss_cur_55 := h1 + h3a*', a55, '
+  ss_cur_75 := h1 + h3a*', a75, '
+  ss_exp_31 := h2 + h3b*', a31, '
+  ss_exp_55 := h2 + h3b*', a55, '
+  ss_exp_75 := h2 + h3b*', a75, '
+')
+
+fit_no_pers <- sem(path_model_no_pers,
+                   data      = gfs_us,
+                   estimator = "MLR",
+                   missing   = "ml.x")
+
+summary(fit_no_pers, standardized = TRUE, rsquare = TRUE)
+```
+
+# Comparison of the 3 models 
+```{r}
+bind_rows(compare_fits(fit_path,    "1. Primary (all covariates)"),
+          compare_fits(fit_no_opt,  "2. Without optimism"),
+          compare_fits(fit_no_pers, "3. Without personality")) %>%
+  arrange(label, model) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3))) %>%
+  print(n = Inf)
+
+# R-squared for all three
+bind_rows(
+  "1. Primary"               = lavInspect(fit_path,    "r2"),
+  "2. Without optimism"      = lavInspect(fit_no_opt,  "r2"),
+  "3. Without personality"   = lavInspect(fit_no_pers, "r2"),
+  .id = "model"
+)
+```
+
+Summary from results above: 
+SRH remained positively and significantly associated with current WB
+(b = 0.331, 95% CI [0.322, 0.341], β = .372) and expected WB
+(b = 0.124, 95% CI [0.113, 0.134], β = .124). Across the three models,estimates increased as covariates were removed (H1: β = .249 → .329 → .372; H2: β = .081 →.115 → .124). Most of the change came from removing optimism whereas removing the TIPI traits added little beyond that (will need to compare with MIDUS, that has different personality measures)
+
+SRH × Age interaction for expected WB stable across models
+(0.049, 0.046, 0.045). Interaction for current WB weakened but remained significant (0.015, 0.013, 0.009; p = .004 without personality).
+
+Simple slopes
+Negative SRH–expected WB slope at age 31 in the primary model
+(−0.059) was non-significant without optimism (−0.017, p = .067) and near zero without personality covariates (−0.003, p = .743). Aka: SRH–expected WB association is near zero/weak in young adulthood and increases with age.
+
+My interpretation so far: 
+Direction and significance of H1–H3 do not depend on the personality
+covariates included in the GFS. It appears that among young adults, SRH is essentially unrelated to expected well-being (beyond current well-being), and the association grows with age.
+
+# Data Visualization
+```{r}
+gfs_us %>%
+  select(AGE,
+         `SRH`                 = PHYSICAL_HLTH_Y1,
+         `Current WB`          = WB_TODAY_Y1,
+         `Expected WB (5 yrs)` = WB_FIVEYRS_Y1) %>%
+  pivot_longer(-AGE, names_to = "measure", values_to = "value") %>%
+  drop_na() %>%
+  group_by(measure, AGE) %>%
+  summarise(mean = mean(value), n = n(), .groups = "drop") %>%
+  ggplot(aes(AGE, mean, colour = measure)) +
+  geom_point(aes(size = n), alpha = 0.3) +
+  geom_smooth(aes(weight = n), method = "loess", span = 0.3, se = FALSE) +
+  scale_size_area(max_size = 3, guide = "none") +
+  labs(x = "Age", y = "Mean rating (0-10)", colour = NULL,
+       title = "SRH, current WB, and expected WB by age (U.S., Wave 1)") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+```{r}
+pe <- parameterEstimates(fit_path)
+b  <- function(lhs, rhs, op = "~") pe$est[pe$lhs == lhs & pe$op == op & pe$rhs == rhs]
+
+mean_srh    <- mean(gfs_us$PHYSICAL_HLTH_Y1, na.rm = TRUE)
+mean_today  <- mean(gfs_us$WB_TODAY_Y1,      na.rm = TRUE)
+mean_female <- mean(gfs_us$FEMALE,           na.rm = TRUE)
+
+# Other centered covariates are held at their mean (0)
+expand_grid(SRH = 0:10, age = c(31, 55, 75)) %>%
+  mutate(
+    srh_c = SRH - mean_srh,
+    age_c = (age - mean_age) / 10,
+    `Current WB` =
+      b("WB_TODAY_Y1", "", "~1") +
+      b("WB_TODAY_Y1", "PHYSICAL_HLTH_c") * srh_c +
+      b("WB_TODAY_Y1", "AGE_c") * age_c +
+      b("WB_TODAY_Y1", "AGE_c2") * age_c^2 +
+      b("WB_TODAY_Y1", "SRH_x_AGE") * srh_c * age_c +
+      b("WB_TODAY_Y1", "FEMALE") * mean_female,
+    `Expected WB (holding current WB at mean)` =
+      b("WB_FIVEYRS_Y1", "", "~1") +
+      b("WB_FIVEYRS_Y1", "PHYSICAL_HLTH_c") * srh_c +
+      b("WB_FIVEYRS_Y1", "WB_TODAY_Y1") * mean_today +
+      b("WB_FIVEYRS_Y1", "AGE_c") * age_c +
+      b("WB_FIVEYRS_Y1", "AGE_c2") * age_c^2 +
+      b("WB_FIVEYRS_Y1", "SRH_x_AGE") * srh_c * age_c +
+      b("WB_FIVEYRS_Y1", "FEMALE") * mean_female
+  ) %>%
+  pivot_longer(c(`Current WB`, `Expected WB (holding current WB at mean)`),
+               names_to = "outcome", values_to = "predicted") %>%
+  ggplot(aes(SRH, predicted, colour = factor(age))) +
+  geom_line(linewidth = 1) +
+  facet_wrap(~ outcome) +
+  scale_x_continuous(breaks = 0:10) +
+  labs(x = "Self-rated physical health (0-10)", y = "Predicted rating",
+       colour = "Age",
+       title = "Model-implied SRH slopes by age (primary model)") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+# Path Model all countries (Multilevel SEM)
+Note that the preregistration specified MLR for all models, but the random-slope models below are just estimated with ML (with FIML via missing = "ml"), because lavaan 0.7 supports random slopes only with ML.
+
+
+# first we have to do country-mean centering
+```{r}
+#country mean centering
+gfs_22 <- gfs_22 %>%
+  group_by(COUNTRY) %>%
+  mutate(
+    PHYSICAL_HLTH_cw     = PHYSICAL_HLTH_Y1     - mean(PHYSICAL_HLTH_Y1,     na.rm = TRUE),
+    AGE_cw               = (AGE                 - mean(AGE,                  na.rm = TRUE)) / 10,  # decades
+    SUBJECTIVE_INCOME_cw = SUBJECTIVE_INCOME_Y1 - mean(SUBJECTIVE_INCOME_Y1, na.rm = TRUE),
+    EXPECT_GOOD_cw       = EXPECT_GOOD_Y1       - mean(EXPECT_GOOD_Y1,       na.rm = TRUE),
+    EXTRAVERSION_cw      = EXTRAVERSION         - mean(EXTRAVERSION,         na.rm = TRUE),
+    NEUROTICISM_cw       = NEUROTICISM          - mean(NEUROTICISM,          na.rm = TRUE),
+    CONSCIENTIOUSNESS_cw = CONSCIENTIOUSNESS    - mean(CONSCIENTIOUSNESS,    na.rm = TRUE),
+
+#product+quadratic terms - centered vars and then re-centered within country so they are purely within-country
+    AGE_cw2      = AGE_cw^2,
+    AGE_cw2      = AGE_cw2 - mean(AGE_cw2, na.rm = TRUE),
+    SRH_x_AGE_cw = PHYSICAL_HLTH_cw * AGE_cw,
+    SRH_x_AGE_cw = SRH_x_AGE_cw - mean(SRH_x_AGE_cw, na.rm = TRUE)
+  ) %>%
+  ungroup()
+
+#sanity check
+gfs_22 %>%
+  group_by(COUNTRY) %>%
+  summarise(across(c(ends_with("_cw"), AGE_cw2), ~ mean(.x, na.rm = TRUE))) %>%
+  summarise(across(-COUNTRY, ~ round(max(abs(.x)), 8)))
+
+#note that this is simple-slope ages relative to the average of the country mean ages - centered decades
+mean_country_age <- gfs_22 %>%
+  group_by(COUNTRY) %>%
+  summarise(m = mean(AGE, na.rm = TRUE)) %>%
+  summarise(mean(m)) %>%
+  pull()
+
+mean_country_age 
+
+a31_cw <- (31 - mean_country_age) / 10
+a55_cw <- (55 - mean_country_age) / 10
+a75_cw <- (75 - mean_country_age) / 10
+```
+
+# let's first test on a small subsample
+
+```{r}
+set.seed(2026)
+gfs_22_test <- gfs_22 %>% group_by(COUNTRY) %>% slice_sample(prop = 0.05) %>% ungroup()
+
+mlm_ri <- '
+  level: 1
+    WB_TODAY_Y1 ~ h1*PHYSICAL_HLTH_cw + AGE_cw + AGE_cw2 + h3a*SRH_x_AGE_cw +
+                  EXTRAVERSION_cw + NEUROTICISM_cw + EXPECT_GOOD_cw +
+                  CONSCIENTIOUSNESS_cw + FEMALE + SUBJECTIVE_INCOME_cw
+    WB_FIVEYRS_Y1 ~ h2*PHYSICAL_HLTH_cw + WB_TODAY_Y1 + AGE_cw + AGE_cw2 + h3b*SRH_x_AGE_cw +
+                    EXTRAVERSION_cw + NEUROTICISM_cw + EXPECT_GOOD_cw +
+                    CONSCIENTIOUSNESS_cw + FEMALE + SUBJECTIVE_INCOME_cw
+  level: 2
+    WB_TODAY_Y1 ~~ WB_FIVEYRS_Y1    # country intercepts covary
+'
+
+fit_ri_test <- sem(mlm_ri, data = gfs_22_test, cluster = "COUNTRY",
+                   estimator = "ML", missing = "ml")
+summary(fit_ri_test)
+```
+
+```{r}
+mlm_rs <- '
+  level: 1
+    WB_TODAY_Y1 ~ rv("s_cur")*PHYSICAL_HLTH_cw + AGE_cw + AGE_cw2 + h3a*SRH_x_AGE_cw +
+                  EXTRAVERSION_cw + NEUROTICISM_cw + EXPECT_GOOD_cw +
+                  CONSCIENTIOUSNESS_cw + FEMALE + SUBJECTIVE_INCOME_cw
+    WB_FIVEYRS_Y1 ~ rv("s_exp")*PHYSICAL_HLTH_cw + WB_TODAY_Y1 + AGE_cw + AGE_cw2 + h3b*SRH_x_AGE_cw +
+                    EXTRAVERSION_cw + NEUROTICISM_cw + EXPECT_GOOD_cw +
+                    CONSCIENTIOUSNESS_cw + FEMALE + SUBJECTIVE_INCOME_cw
+  level: 2
+    WB_TODAY_Y1 ~~ WB_FIVEYRS_Y1
+    s_cur ~ h1*1      # average SRH slope, current WB (H1)
+    s_exp ~ h2*1      # average SRH slope, expected WB (H2)
+    s_cur ~~ s_cur    # between-country variance of the slope
+    s_exp ~~ s_exp
+'
+
+fit_rs_test <- sem(mlm_rs, data = gfs_22_test, cluster = "COUNTRY",
+                   estimator = "ML", missing = "ml")
+summary(fit_rs_test)
+```
+
+# we do get some listwise deletions so let's check why
+```{r}
+covars <- c("PHYSICAL_HLTH_cw", "AGE_cw", "AGE_cw2", "SRH_x_AGE_cw",
+            "EXTRAVERSION_cw", "NEUROTICISM_cw", "EXPECT_GOOD_cw",
+            "CONSCIENTIOUSNESS_cw", "FEMALE", "SUBJECTIVE_INCOME_cw")
+
+gfs_22 %>%
+  summarise(across(all_of(covars), ~ round(mean(is.na(.x)), 4))) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "prop_missing") %>%
+  arrange(desc(prop_missing))
+
+# Overall share missing at least one covariate
+mean(!complete.cases(gfs_22[covars]))
+```
+
+
+
+# Now let's run it on the full dataset
+```{r}
+mlm_ri <- '
+  level: 1
+    WB_TODAY_Y1 ~ h1*PHYSICAL_HLTH_cw + AGE_cw + AGE_cw2 + h3a*SRH_x_AGE_cw +
+                  EXTRAVERSION_cw + NEUROTICISM_cw + EXPECT_GOOD_cw +
+                  CONSCIENTIOUSNESS_cw + FEMALE + SUBJECTIVE_INCOME_cw
+    WB_FIVEYRS_Y1 ~ h2*PHYSICAL_HLTH_cw + WB_TODAY_Y1 + AGE_cw + AGE_cw2 + h3b*SRH_x_AGE_cw +
+                    EXTRAVERSION_cw + NEUROTICISM_cw + EXPECT_GOOD_cw +
+                    CONSCIENTIOUSNESS_cw + FEMALE + SUBJECTIVE_INCOME_cw
+  level: 2
+    WB_TODAY_Y1 ~~ WB_FIVEYRS_Y1    # country intercepts covary
+'
+
+fit_ri <- sem(mlm_ri, data = gfs_22, cluster = "COUNTRY",
+              estimator = "ML", missing = "ml")
+summary(fit_ri_test)
+```
+
+
+
+```{r}
+mlm_rs <- '
+  level: 1
+    WB_TODAY_Y1 ~ rv("s_cur")*PHYSICAL_HLTH_cw + AGE_cw + AGE_cw2 + h3a*SRH_x_AGE_cw +
+                  EXTRAVERSION_cw + NEUROTICISM_cw + EXPECT_GOOD_cw +
+                  CONSCIENTIOUSNESS_cw + FEMALE + SUBJECTIVE_INCOME_cw
+    WB_FIVEYRS_Y1 ~ rv("s_exp")*PHYSICAL_HLTH_cw + WB_TODAY_Y1 + AGE_cw + AGE_cw2 + h3b*SRH_x_AGE_cw +
+                    EXTRAVERSION_cw + NEUROTICISM_cw + EXPECT_GOOD_cw +
+                    CONSCIENTIOUSNESS_cw + FEMALE + SUBJECTIVE_INCOME_cw
+  level: 2
+    WB_TODAY_Y1 ~~ WB_FIVEYRS_Y1
+    s_cur ~ h1*1      # average SRH slope, current WB (H1)
+    s_exp ~ h2*1      # average SRH slope, expected WB (H2)
+    s_cur ~~ s_cur    # between-country variance of the slope
+    s_exp ~~ s_exp
+'
+
+fit_rs <- sem(mlm_rs, data = gfs_22, cluster = "COUNTRY",
+              estimator = "ML", missing = "ml")
+summary(fit_rs)
+```
+
+
+```{r}
+# Model with only the current-WB slope random (expected-WB slope fixed)
+mlm_rs_cur_only <- '
+  level: 1
+    WB_TODAY_Y1 ~ rv("s_cur")*PHYSICAL_HLTH_cw + AGE_cw + AGE_cw2 + h3a*SRH_x_AGE_cw +
+                  EXTRAVERSION_cw + NEUROTICISM_cw + EXPECT_GOOD_cw +
+                  CONSCIENTIOUSNESS_cw + FEMALE + SUBJECTIVE_INCOME_cw
+    WB_FIVEYRS_Y1 ~ h2*PHYSICAL_HLTH_cw + WB_TODAY_Y1 + AGE_cw + AGE_cw2 + h3b*SRH_x_AGE_cw +
+                    EXTRAVERSION_cw + NEUROTICISM_cw + EXPECT_GOOD_cw +
+                    CONSCIENTIOUSNESS_cw + FEMALE + SUBJECTIVE_INCOME_cw
+  level: 2
+    WB_TODAY_Y1 ~~ WB_FIVEYRS_Y1
+    s_cur ~ h1*1
+    s_cur ~~ s_cur
+'
+
+# Model with only the expected-WB slope random (current-WB slope fixed)
+mlm_rs_exp_only <- '
+  level: 1
+    WB_TODAY_Y1 ~ h1*PHYSICAL_HLTH_cw + AGE_cw + AGE_cw2 + h3a*SRH_x_AGE_cw +
+                  EXTRAVERSION_cw + NEUROTICISM_cw + EXPECT_GOOD_cw +
+                  CONSCIENTIOUSNESS_cw + FEMALE + SUBJECTIVE_INCOME_cw
+    WB_FIVEYRS_Y1 ~ rv("s_exp")*PHYSICAL_HLTH_cw + WB_TODAY_Y1 + AGE_cw + AGE_cw2 + h3b*SRH_x_AGE_cw +
+                    EXTRAVERSION_cw + NEUROTICISM_cw + EXPECT_GOOD_cw +
+                    CONSCIENTIOUSNESS_cw + FEMALE + SUBJECTIVE_INCOME_cw
+  level: 2
+    WB_TODAY_Y1 ~~ WB_FIVEYRS_Y1
+    s_exp ~ h2*1
+    s_exp ~~ s_exp
+'
+
+fit_rs_cur_only <- sem(mlm_rs_cur_only, data = gfs_22, cluster = "COUNTRY",
+                       estimator = "ML", missing = "ml")
+fit_rs_exp_only <- sem(mlm_rs_exp_only, data = gfs_22, cluster = "COUNTRY",
+                       estimator = "ML", missing = "ml")
+
+# log likelihood
+lrt_variance <- function(reduced, full) {
+  ll_red  <- fitMeasures(reduced, "logl")
+  ll_full <- fitMeasures(full,    "logl")
+  df      <- fitMeasures(full, "npar") - fitMeasures(reduced, "npar")
+  LR      <- 2 * (ll_full - ll_red)
+  p_naive <- pchisq(LR, df = df, lower.tail = FALSE)
+
+  tibble(
+    n_reduced = lavInspect(reduced, "nobs"),
+    n_full    = lavInspect(full,    "nobs"),
+    LR        = round(LR, 2),
+    df        = df,
+    p_naive   = p_naive,
+    p_mixture = p_naive / 2   # boundary correction for one variance
+  )
+}
+
+# does expected-WB slope vary across countries?
+lrt_variance(fit_rs_cur_only, fit_rs)
+
+#does current-WB slope vary across countries?
+lrt_variance(fit_rs_exp_only, fit_rs)
+```
+
+# Simple slopes
+```{r}
+est <- coef(fit_rs)
+V   <- vcov(fit_rs)
+
+simple_slope <- function(b, int, a, name) {
+  e  <- est[b] + a * est[int]
+  se <- sqrt(V[b, b] + a^2 * V[int, int] + 2 * a * V[b, int])
+  tibble(slope = name, est = e, se = se,
+         ci.lower = e - 1.96 * se, ci.upper = e + 1.96 * se,
+         pvalue = 2 * pnorm(-abs(e / se)))
+}
+
+bind_rows(
+  simple_slope("h1", "h3a", a31_cw, "Current WB, age 31"),
+  simple_slope("h1", "h3a", a55_cw, "Current WB, age 55"),
+  simple_slope("h1", "h3a", a75_cw, "Current WB, age 75"),
+  simple_slope("h2", "h3b", a31_cw, "Expected WB, age 31"),
+  simple_slope("h2", "h3b", a55_cw, "Expected WB, age 55"),
+  simple_slope("h2", "h3b", a75_cw, "Expected WB, age 75")
+) %>% mutate(across(where(is.numeric), ~ round(.x, 3)))
+```
+
+# standardize beta for H1 and H2
+```{r}
+gfs_22_used <- gfs_22 %>% filter(if_all(all_of(covars), ~ !is.na(.x)))
+
+sds <- gfs_22_used %>%
+  group_by(COUNTRY) %>%
+  mutate(WB_TODAY_cw   = WB_TODAY_Y1   - mean(WB_TODAY_Y1,   na.rm = TRUE),
+         WB_FIVEYRS_cw = WB_FIVEYRS_Y1 - mean(WB_FIVEYRS_Y1, na.rm = TRUE)) %>%
+  ungroup() %>%
+  summarise(sd_srh = sd(PHYSICAL_HLTH_cw, na.rm = TRUE),
+            sd_cur = sd(WB_TODAY_cw,      na.rm = TRUE),
+            sd_exp = sd(WB_FIVEYRS_cw,    na.rm = TRUE))
+
+c(beta_h1 = est[["h1"]] * sds$sd_srh / sds$sd_cur,
+  beta_h2 = est[["h2"]] * sds$sd_srh / sds$sd_exp)
+```
+
+# country conclusion
+Cross-national model (22 countries). Both SRH slopes varied significantly across countries (LR tests, p < .001) and were kept random.
+
+H1 supported: b = 0.268, p < .001, β = .261 (country slopes ≈ 0.12–0.42)
+H2 supported: b = 0.118, p < .001, β = .122 (country slopes ≈ 0.01–0.23)
+H3: both SRH × Age interactions positive (p < .001). SRH slopes increased with age for current WB (0.256 → 0.300, ages 31–75) and expected WB (0.086 → 0.203). Pattern matches the U.S., except the young-adult expected-WB slope is positive here (which it is for the US but only when optimism removed)
+
+CROSS SECTIONAL TLDR: 
+SRH is related to current well-being at all ages, but only shapes expectations about the future, beyond how people feel now, in midlife and older age
+
+# data visualization cross-national
+note that this pools countrSies with different age structures and is dominated by the largest samples
+```{r}
+gfs_22 %>%
+  select(AGE,
+         `SRH`                 = PHYSICAL_HLTH_Y1,
+         `Current WB`          = WB_TODAY_Y1,
+         `Expected WB (5 yrs)` = WB_FIVEYRS_Y1) %>%
+  pivot_longer(-AGE, names_to = "measure", values_to = "value") %>%
+  drop_na() %>%
+  group_by(measure, AGE) %>%
+  summarise(mean = mean(value), n = n(), .groups = "drop") %>%
+  ggplot(aes(AGE, mean, colour = measure)) +
+  geom_point(aes(size = n), alpha = 0.3) +
+  geom_smooth(aes(weight = n), method = "loess", span = 0.3, se = FALSE) +
+  scale_size_area(max_size = 3, guide = "none") +
+  labs(x = "Age", y = "Mean rating (0-10)", colour = NULL,
+       title = "SRH, current WB, and expected WB by age (22 Countries, Wave 1)") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+# Country specific SRH Slopes
+```{r}
+library(broom)
+
+country_names <- c(`1` = "Argentina", `2` = "Australia", `3` = "Brazil", `4` = "Egypt",
+                   `5` = "Germany", `6` = "India", `7` = "Indonesia", `8` = "Israel",
+                   `9` = "Japan", `10` = "Kenya", `11` = "Mexico", `12` = "Nigeria",
+                   `13` = "Philippines", `14` = "Poland", `16` = "South Africa",
+                   `17` = "Spain", `18` = "Tanzania", `19` = "Türkiye",
+                   `20` = "United Kingdom", `22` = "United States", `23` = "Sweden",
+                   `24` = "Hong Kong")
+
+controls <- "AGE_cw + AGE_cw2 + SRH_x_AGE_cw + EXTRAVERSION_cw + NEUROTICISM_cw +
+             EXPECT_GOOD_cw + CONSCIENTIOUSNESS_cw + FEMALE + SUBJECTIVE_INCOME_cw"
+
+country_slopes <- gfs_22_used %>%
+  group_by(COUNTRY) %>%
+  group_modify(~ bind_rows(
+    tidy(lm(as.formula(paste("WB_TODAY_Y1 ~ PHYSICAL_HLTH_cw +", controls)), data = .x),
+         conf.int = TRUE) %>% mutate(outcome = "Current WB"),
+    tidy(lm(as.formula(paste("WB_FIVEYRS_Y1 ~ PHYSICAL_HLTH_cw + WB_TODAY_Y1 +", controls)), data = .x),
+         conf.int = TRUE) %>% mutate(outcome = "Expected WB (controlling current WB)")
+  )) %>%
+  ungroup() %>%
+  filter(term == "PHYSICAL_HLTH_cw") %>%
+  mutate(country = country_names[as.character(COUNTRY)])
+
+# Average slopes from the multilevel model, for reference lines
+avg_slopes <- tibble(outcome = c("Current WB", "Expected WB (controlling current WB)"),
+                     avg     = c(est[["h1"]], est[["h2"]]))
+
+ggplot(country_slopes, aes(estimate, reorder(country, estimate))) +
+  geom_vline(data = avg_slopes, aes(xintercept = avg), linetype = "dashed", colour = "grey40") +
+  geom_vline(xintercept = 0, colour = "grey80") +
+  geom_pointrange(aes(xmin = conf.low, xmax = conf.high), size = 0.3) +
+  facet_wrap(~ outcome, scales = "free_x") +
+  labs(x = "SRH slope (95% CI)", y = NULL,
+       title = "SRH slopes by country",
+       subtitle = "Separate regressions per country; dashed line = average slope from multilevel model") +
+  theme_minimal()
+```
+
+# Age patterns by country
+```{r}
+gfs_22 %>%
+  mutate(country  = country_names[as.character(COUNTRY)],
+         age_bin  = pmin(floor(AGE / 5) * 5 + 2.5, 87.5)) %>%   # bin midpoints; 85+ pooled
+  select(country, age_bin,
+         `SRH`         = PHYSICAL_HLTH_Y1,
+         `Current WB`  = WB_TODAY_Y1,
+         `Expected WB` = WB_FIVEYRS_Y1) %>%
+  pivot_longer(c(SRH, `Current WB`, `Expected WB`), names_to = "measure", values_to = "value") %>%
+  drop_na() %>%
+  group_by(country, measure, age_bin) %>%
+  summarise(mean = mean(value), n = n(), .groups = "drop") %>%
+  filter(n >= 30) %>%                                            # hide unstable cells
+  ggplot(aes(age_bin, mean, colour = measure)) +
+  geom_line() +
+  facet_wrap(~ country, ncol = 6) +
+  labs(x = "Age", y = "Mean rating (0-10)", colour = NULL,
+       title = "SRH, current WB, and expected WB by age, within each country") +
+  theme_minimal(base_size = 9) +
+  theme(legend.position = "bottom")
+```
 
 
 
 
 
 
-# Path Model all countries
+
+
+
+
+
+
