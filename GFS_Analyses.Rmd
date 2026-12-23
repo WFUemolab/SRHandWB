@@ -100,17 +100,17 @@ parameterEstimates(fit_path) %>%
   filter(label %in% c("h1", "h2", "h3a", "h3b")) %>%
   select(label, lhs, rhs, est, se, z, pvalue, ci.lower, ci.upper)
 
-# Simple slopes
+#simple slopes
 parameterEstimates(fit_path) %>%
   filter(op == ":=") %>%
   select(label, est, se, pvalue, ci.lower, ci.upper)
 
-# Standardized 
+#standardized 
 standardizedSolution(fit_path) %>%
   filter(op == "~") %>%
   select(lhs, rhs, est.std, se, pvalue, ci.lower, ci.upper)
 
-# R-squared per equation (what we report instead of fit indices)
+#r-squared per equation (what we report instead of fit indices)
 lavInspect(fit_path, "r2")
 ```
 

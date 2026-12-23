@@ -1,16 +1,206 @@
 ---
 title: "MIDUS_Analyses"
 output: html_document
-date: "2026-10-01"
+date: "2026-12-17"
 ---
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
 
-# load packages
+library(tidyverse)
+library(lavaan)
+library(here)
+library(haven)
+
+MIDUS_analyses <- readRDS(here("data", "MIDUS3", "midus3_clean.RDS"))
+```
 
 
+## centering
+```{r}
+# Grand-mean centering within MIDUS
+center <- function(x) x - mean(x, na.rm = TRUE)
 
-# load in cleaned data
+MIDUS_analyses <- MIDUS_analyses %>%
+  mutate(
+    PHYSICAL_HLTH_c     = center(PHYSICAL_HLTH),
+    AGE_c               = center(AGE) / 10,   # decades
+    SUBJECTIVE_INCOME_c = center(SUBJECTIVE_INCOME),
+    EXPECT_GOOD_c       = center(EXPECT_GOOD),
+    EXTRAVERSION_c      = center(EXTRAVERSION),
+    NEUROTICISM_c       = center(NEUROTICISM),
+    CONSCIENTIOUSNESS_c = center(CONSCIENTIOUSNESS),
+    AGE_c2    = AGE_c^2,
+    SRH_x_AGE = PHYSICAL_HLTH_c * AGE_c
+  )
+```
+
+# path model 
+
+Because MIDUS 3 respondents were aged 39–93, simple slopes in MIDUS are evaluated at ages 55 and 75 only (age 31 from prereg lay outside the observed range)
+
+```{r}
+#simple-slope ages 55 and 75 only
+mean_age_midus <- mean(MIDUS_analyses$AGE, na.rm = TRUE)
+a55 <- (55 - mean_age_midus) / 10
+a75 <- (75 - mean_age_midus) / 10
+
+path_model_midus <- paste0('
+  WB_TODAY ~ h1*PHYSICAL_HLTH_c + AGE_c + AGE_c2 + h3a*SRH_x_AGE +
+             EXTRAVERSION_c + NEUROTICISM_c + EXPECT_GOOD_c +
+             CONSCIENTIOUSNESS_c + FEMALE + SUBJECTIVE_INCOME_c
+
+  WB_FIVEYRS ~ h2*PHYSICAL_HLTH_c + WB_TODAY + AGE_c + AGE_c2 + h3b*SRH_x_AGE +
+               EXTRAVERSION_c + NEUROTICISM_c + EXPECT_GOOD_c +
+               CONSCIENTIOUSNESS_c + FEMALE + SUBJECTIVE_INCOME_c
+
+  ss_cur_55 := h1 + h3a*', a55, '
+  ss_cur_75 := h1 + h3a*', a75, '
+  ss_exp_55 := h2 + h3b*', a55, '
+  ss_exp_75 := h2 + h3b*', a75, '
+')
+
+fit_path_midus <- sem(path_model_midus,
+                      data      = MIDUS_analyses,
+                      estimator = "MLR",
+                      missing   = "ml.x")
+
+summary(fit_path_midus, standardized = TRUE, rsquare = TRUE)
+```
+
+TLDR:
+Current WB: 0.229 at 55, 0.188 at 75. Both positive and significant, roughly flat across age (consistent with the non-significant interaction).
+Expected WB: −0.022 at 55 (p = .534, essentially zero), 0.230 at 75 (p < .001).
+
+```{r}
+compare_fits <- function(fit, model_name) {
+  ests <- parameterEstimates(fit) %>%
+    as_tibble() %>%
+    filter(label %in% c("h1", "h2", "h3a", "h3b") | op == ":=") %>%
+    select(label, est, ci.lower, ci.upper, pvalue)
+  stds <- standardizedSolution(fit) %>%
+    as_tibble() %>%
+    filter(label %in% c("h1", "h2")) %>%
+    select(label, beta = est.std)
+  left_join(ests, stds, by = "label") %>% mutate(model = model_name)
+}
+
+#simple-slope lines, shared by all three models
+ss_lines <- paste0('
+  ss_cur_55 := h1 + h3a*', a55, '
+  ss_cur_75 := h1 + h3a*', a75, '
+  ss_exp_55 := h2 + h3b*', a55, '
+  ss_exp_75 := h2 + h3b*', a75, '
+')
+
+#just without optimism
+path_model_midus_no_opt <- paste0('
+  WB_TODAY ~ h1*PHYSICAL_HLTH_c + AGE_c + AGE_c2 + h3a*SRH_x_AGE +
+             EXTRAVERSION_c + NEUROTICISM_c +
+             CONSCIENTIOUSNESS_c + FEMALE + SUBJECTIVE_INCOME_c
+  WB_FIVEYRS ~ h2*PHYSICAL_HLTH_c + WB_TODAY + AGE_c + AGE_c2 + h3b*SRH_x_AGE +
+               EXTRAVERSION_c + NEUROTICISM_c +
+               CONSCIENTIOUSNESS_c + FEMALE + SUBJECTIVE_INCOME_c
+', ss_lines)
+
+#without personality (traits + optimism)
+path_model_midus_no_pers <- paste0('
+  WB_TODAY ~ h1*PHYSICAL_HLTH_c + AGE_c + AGE_c2 + h3a*SRH_x_AGE +
+             FEMALE + SUBJECTIVE_INCOME_c
+  WB_FIVEYRS ~ h2*PHYSICAL_HLTH_c + WB_TODAY + AGE_c + AGE_c2 + h3b*SRH_x_AGE +
+               FEMALE + SUBJECTIVE_INCOME_c
+', ss_lines)
+
+fit_midus_no_opt  <- sem(path_model_midus_no_opt,  data = MIDUS_analyses,
+                         estimator = "MLR", missing = "ml.x")
+fit_midus_no_pers <- sem(path_model_midus_no_pers, data = MIDUS_analyses,
+                         estimator = "MLR", missing = "ml.x")
+
+#compare all three
+bind_rows(compare_fits(fit_path_midus,    "1. Primary (all covariates)"),
+          compare_fits(fit_midus_no_opt,  "2. Without optimism"),
+          compare_fits(fit_midus_no_pers, "3. Without personality")) %>%
+  arrange(label, model) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3))) %>%
+  print(n = Inf)
+
+bind_rows(
+  "1. Primary"             = lavInspect(fit_path_midus,    "r2"),
+  "2. Without optimism"    = lavInspect(fit_midus_no_opt,  "r2"),
+  "3. Without personality" = lavInspect(fit_midus_no_pers, "r2"),
+  .id = "model"
+)
+```
+
+# plot
+```{r}
+pe <- parameterEstimates(fit_path_midus)
+b  <- function(lhs, rhs, op = "~") pe$est[pe$lhs == lhs & pe$op == op & pe$rhs == rhs]
+
+mean_srh    <- mean(MIDUS_analyses$PHYSICAL_HLTH, na.rm = TRUE)
+mean_today  <- mean(MIDUS_analyses$WB_TODAY,      na.rm = TRUE)
+mean_female <- mean(MIDUS_analyses$FEMALE,        na.rm = TRUE)
+
+srh_labels <- c("Poor", "Fair", "Good", "Very good", "Excellent")
+
+expand_grid(SRH = 1:5, age = c(45, 55, 75, 85)) %>%
+  mutate(
+    srh_c = SRH - mean_srh,
+    age_c = (age - mean_age_midus) / 10,
+    `Current WB` =
+      b("WB_TODAY", "", "~1") +
+      b("WB_TODAY", "PHYSICAL_HLTH_c") * srh_c +
+      b("WB_TODAY", "AGE_c") * age_c +
+      b("WB_TODAY", "AGE_c2") * age_c^2 +
+      b("WB_TODAY", "SRH_x_AGE") * srh_c * age_c +
+      b("WB_TODAY", "FEMALE") * mean_female,
+    `Expected WB, 10 yrs (holding current WB at mean)` =
+      b("WB_FIVEYRS", "", "~1") +
+      b("WB_FIVEYRS", "PHYSICAL_HLTH_c") * srh_c +
+      b("WB_FIVEYRS", "WB_TODAY") * mean_today +
+      b("WB_FIVEYRS", "AGE_c") * age_c +
+      b("WB_FIVEYRS", "AGE_c2") * age_c^2 +
+      b("WB_FIVEYRS", "SRH_x_AGE") * srh_c * age_c +
+      b("WB_FIVEYRS", "FEMALE") * mean_female
+  ) %>%
+  pivot_longer(c(`Current WB`, `Expected WB, 10 yrs (holding current WB at mean)`),
+               names_to = "outcome", values_to = "predicted") %>%
+  ggplot(aes(SRH, predicted, colour = factor(age))) +
+  geom_line(linewidth = 1) +
+  facet_wrap(~ outcome) +
+  scale_x_continuous(breaks = 1:5, labels = srh_labels) +
+  labs(x = "Self-rated health", y = "Predicted rating (0-10)", colour = "Age",
+       title = "Model-implied SRH slopes by age (MIDUS 3, primary model)") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+# plot 2
+```{r}
+est_m <- coef(fit_path_midus)
+V_m   <- vcov(fit_path_midus)
+
+slope_by_age <- function(b, int, outcome) {
+  tibble(age = 40:90) %>%
+    mutate(a  = (age - mean_age_midus) / 10,
+           est = est_m[b] + a * est_m[int],
+           se  = sqrt(V_m[b, b] + a^2 * V_m[int, int] + 2 * a * V_m[b, int]),
+           lower = est - 1.96 * se,
+           upper = est + 1.96 * se,
+           outcome = outcome)
+}
+
+bind_rows(slope_by_age("h1", "h3a", "Current WB"),
+          slope_by_age("h2", "h3b", "Expected WB (10 yrs, net of current WB)")) %>%
+  ggplot(aes(age, est)) +
+  geom_hline(yintercept = 0, colour = "grey60") +
+  geom_ribbon(aes(ymin = lower, ymax = upper), alpha = 0.2) +
+  geom_line(linewidth = 1) +
+  geom_vline(xintercept = c(55, 75), linetype = "dashed", colour = "grey40") +
+  facet_wrap(~ outcome) +
+  labs(x = "Age", y = "SRH slope (95% CI)",
+       title = "SRH slope across age (MIDUS 3)",
+       subtitle = "Dashed lines = preregistered probe ages") +
+  theme_minimal()
 ```
 

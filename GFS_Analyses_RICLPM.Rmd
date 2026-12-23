@@ -123,113 +123,245 @@ gfs_us_RICLPM <- gfs_us_RICLPM %>%
 ```
 
 # RI-CLPM Trivariate Model 
-
-
-
-# note to self: low-key....maybe we COULD technically use RI-CLPM for MIDUS hmm.......
-
-
-
-
-
-
-
-# For Much Later: Gorica
-(this is the baseline code to be edited)
-
 ```{r}
-# R package for testing of linear (in)equality restrictions on parameters in linear models
-library(restriktor)
+riclpm3 <- '
+  #random intercepts aka the stable between-person parts
+  RI_S =~ 1*PHYSICAL_HLTH_Y1 + 1*PHYSICAL_HLTH_Y2 + 1*PHYSICAL_HLTH_Y3
+  RI_C =~ 1*WB_TODAY_Y1      + 1*WB_TODAY_Y2      + 1*WB_TODAY_Y3
+  RI_E =~ 1*WB_FIVEYRS_Y1    + 1*WB_FIVEYRS_Y2    + 1*WB_FIVEYRS_Y3
+  RI_I =~ 1*SUBJECTIVE_INCOME_Y1 + 1*SUBJECTIVE_INCOME_Y2 + 1*SUBJECTIVE_INCOME_Y3
 
-# Informative hypothesis about cross-lagged effects (using parameter labels in model)
-H1 <- "abs(b2) < abs(c2); abs(b3) < abs(c3); 
-       abs(b4) < abs(c4); abs(b5) < abs(c5)" 
+  #within-person components
+  wS1 =~ 1*PHYSICAL_HLTH_Y1
+  wS2 =~ 1*PHYSICAL_HLTH_Y2
+  wS3 =~ 1*PHYSICAL_HLTH_Y3
+  wC1 =~ 1*WB_TODAY_Y1
+  wC2 =~ 1*WB_TODAY_Y2
+  wC3 =~ 1*WB_TODAY_Y3
+  wE1 =~ 1*WB_FIVEYRS_Y1
+  wE2 =~ 1*WB_FIVEYRS_Y2
+  wE3 =~ 1*WB_FIVEYRS_Y3
+  wI1 =~ 1*SUBJECTIVE_INCOME_Y1
+  wI2 =~ 1*SUBJECTIVE_INCOME_Y2
+  wI3 =~ 1*SUBJECTIVE_INCOME_Y3
 
-# Fit RI-CLPM
-RICLPM_H1 <- '
-  # Create between components (random intercepts)
-  RIx =~ 1*x1 + 1*x2 + 1*x3 + 1*x4 + 1*x5
-  RIy =~ 1*y1 + 1*y2 + 1*y3 + 1*y4 + 1*y5
-  
-  # Create within-person centered variables
-  wx1 =~ 1*x1
-  wx2 =~ 1*x2
-  wx3 =~ 1*x3 
-  wx4 =~ 1*x4
-  wx5 =~ 1*x5
-  
-  wy1 =~ 1*y1
-  wy2 =~ 1*y2
-  wy3 =~ 1*y3
-  wy4 =~ 1*y4
-  wy5 =~ 1*y5
+  #lagged effects which are constrained equal across waves and note that this is label = outcome + predictor
+  #same-wave within-person income is time-varying covariate so not constrained
+  wS2 ~ aSS*wS1 + aSC*wC1 + aSE*wE1 + wI2
+  wC2 ~ aCS*wS1 + aCC*wC1 + aCE*wE1 + wI2
+  wE2 ~ aES*wS1 + aEC*wC1 + aEE*wE1 + wI2
+  wS3 ~ aSS*wS2 + aSC*wC2 + aSE*wE2 + wI3
+  wC3 ~ aCS*wS2 + aCC*wC2 + aCE*wE2 + wI3
+  wE3 ~ aES*wS2 + aEC*wC2 + aEE*wE2 + wI3
 
-  # Estimate lagged effects between within-person centered variables
-  wx2 ~ a2*wx1 + b2*wy1 
-  wy2 ~ c2*wx1 + d2*wy1
-  
-  wx3 ~ a3*wx2 + b3*wy2
-  wy3 ~ c3*wx2 + d3*wy2
-  
-  wx4 ~ a4*wx3 + b4*wy3
-  wy4 ~ c4*wx3 + d4*wy3
-  
-  wx5 ~ a5*wx4 + b5*wy4
-  wy5 ~ c5*wx4 + d5*wy4
+  #also have wave 1 income within-person component that predicts the others at the same wave
+  wS1 + wC1 + wE1 ~ wI1
 
-  # Estimate covariance between within-person centered variables at first wave
-  wx1 ~~ wy1 # Covariance
-  
-  # Estimate covariances between residuals of within-person centered variables 
-  # (i.e., innovations)
-  wx2 ~~ wy2
-  wx3 ~~ wy3
-  wx4 ~~ wy4
-  wx5 ~~ wy5
-  
-  # Estimate variance and covariance of random intercepts
-  RIx ~~ RIx
-  RIy ~~ RIy
-  RIx ~~ RIy
+  #within-wave resid covariances that are unconstrained
+  wS1 ~~ wC1 + wE1
+  wC1 ~~ wE1
+  wS2 ~~ wC2 + wE2
+  wC2 ~~ wE2
+  wS3 ~~ wC3 + wE3
+  wC3 ~~ wE3
 
-  # Estimate (residual) variance of within-person centered variables
-  wx1 ~~ wx1 # Variances
-  wy1 ~~ wy1 
-  wx2 ~~ wx2 # Residual variances
-  wy2 ~~ wy2 
-  wx3 ~~ wx3 
-  wy3 ~~ wy3 
-  wx4 ~~ wx4 
-  wy4 ~~ wy4 
-  wx5 ~~ wx5
-  wy5 ~~ wy5
+  #resid variances of within-person components
+  wS1 ~~ wS1
+  wC1 ~~ wC1
+  wE1 ~~ wE1
+  wS2 ~~ wS2
+  wC2 ~~ wC2
+  wE2 ~~ wE2
+  wS3 ~~ wS3
+  wC3 ~~ wC3
+  wE3 ~~ wE3
+
+  #income within-person components are autoregressive like the other constructs
+  wI2 ~ wI1
+  wI3 ~ wI2
+  wI1 ~~ wI1
+  wI2 ~~ wI2
+  wI3 ~~ wI3
+
+  #RIs regressed on W1 covars
+  RI_S + RI_C + RI_E + RI_I ~ AGE_c + FEMALE + EXTRAVERSION_c + NEUROTICISM_c +
+                              CONSCIENTIOUSNESS_c + EXPECT_GOOD_c
+
+  #RI resid vars and covars
+  RI_S ~~ RI_S + RI_C + RI_E + RI_I
+  RI_C ~~ RI_C + RI_E + RI_I
+  RI_E ~~ RI_E + RI_I
+  RI_I ~~ RI_I
 '
 
-fit_H1 <- lavaan(
-  model = RICLPM_H1,
-  data = dat, 
-  missing = "ML", 
-  meanstructure = TRUE, 
-  int.ov.free = TRUE
+fit_riclpm <- lavaan(riclpm3,
+                     data          = gfs_us_RICLPM,
+                     estimator     = "MLR",
+                     missing       = "ml.x",
+                     meanstructure = TRUE,
+                     int.ov.free   = TRUE)   #this preserves mean-level change
+
+summary(fit_riclpm, fit.measures = TRUE, standardized = TRUE)
+
+dir.create(here("output", "models"), showWarnings = FALSE)
+saveRDS(fit_riclpm, here("output", "models", "fit_riclpm_trivariate.RDS"))
+```
+
+# extraction w/ the CIs
+```{r}
+riclpm_std <- standardizedSolution(fit_riclpm, level = 0.95) %>%
+  as_tibble() %>%
+  filter(label %in% c("aCS", "aES", "aSC", "aSE", "aCE", "aEC")) %>%
+  select(label, lhs, rhs, est.std, se, ci.lower, ci.upper, pvalue)
+
+riclpm_std %>% mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+# 90% CIs for the H4d negligibility check (prereg: within ±.03?)
+standardizedSolution(fit_riclpm, level = 0.90) %>%
+  as_tibble() %>%
+  filter(label %in% c("aSC", "aSE")) %>%
+  select(label, lhs, rhs, est.std, ci.lower, ci.upper) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+```
+
+So TLDR so far: within-person increases in SRH predict  increases in current WB (β = .075–.078) and in expected WB net of prior current WB at W1 (β = .073–.076). all the 95% CIs are above the prereg SESOI of .03 (aka H4a and H4b supported). The reverse paths from WB to SRH are also non-negligible (β = .042–.055; 90% CIs not within plus/minus.03).
+
+# Gorica for trivariate model (to test which direction actually matters)
+```{r}
+H4d <- "abs(aSC) < abs(aCS); abs(aSE) < abs(aES)"
+
+gorica_H4d <- goric(
+  fit_riclpm,
+  hypotheses = list(H4d = H4d),
+  comparison = "complement",   # H4d vs. everything else (prereg)
+  type       = "gorica"
 )
 
-summary(fit_H1, standardized = TRUE)
+gorica_H4d
+```
 
-# Compute GORICA values and weights (use `standardized = TRUE`)
-GORICA_H1 <- goric(
-  fit_H1, 
-  standardized = TRUE,
-  hypotheses = list(H1ws.l = H1), 
-  comparison = "complement", # Test informative hypothesis versus its complement
-  type = "gorica"
-)
+TLDR: WB → SRH paths not negligible (β = .042–.055; 90% CIs not within plus/minus.03), but weaker than SRH → WB (GORICA weight = .988 vs. .012 for complement; 81× more support; unstandardized comparison)
 
-GORICA_H1
+note that the lagged effect is the smaller part that carries over into the next year so when health changes, well-being changes mostly at the same time (at least when measuring from year to year)
+
+# Multigroup Model: Age Groups
+```{r}
+riclpm3_mg <- '
+  #random intercepts
+  RI_S =~ 1*PHYSICAL_HLTH_Y1 + 1*PHYSICAL_HLTH_Y2 + 1*PHYSICAL_HLTH_Y3
+  RI_C =~ 1*WB_TODAY_Y1      + 1*WB_TODAY_Y2      + 1*WB_TODAY_Y3
+  RI_E =~ 1*WB_FIVEYRS_Y1    + 1*WB_FIVEYRS_Y2    + 1*WB_FIVEYRS_Y3
+  RI_I =~ 1*SUBJECTIVE_INCOME_Y1 + 1*SUBJECTIVE_INCOME_Y2 + 1*SUBJECTIVE_INCOME_Y3
+
+  #within-person components
+  wS1 =~ 1*PHYSICAL_HLTH_Y1
+  wS2 =~ 1*PHYSICAL_HLTH_Y2
+  wS3 =~ 1*PHYSICAL_HLTH_Y3
+  wC1 =~ 1*WB_TODAY_Y1
+  wC2 =~ 1*WB_TODAY_Y2
+  wC3 =~ 1*WB_TODAY_Y3
+  wE1 =~ 1*WB_FIVEYRS_Y1
+  wE2 =~ 1*WB_FIVEYRS_Y2
+  wE3 =~ 1*WB_FIVEYRS_Y3
+  wI1 =~ 1*SUBJECTIVE_INCOME_Y1
+  wI2 =~ 1*SUBJECTIVE_INCOME_Y2
+  wI3 =~ 1*SUBJECTIVE_INCOME_Y3
+
+  #lagged effects are equal across waves and free across age groups
+  # Group order: young, middle, older
+  wS2 ~ c(aSS_y, aSS_m, aSS_o)*wS1 + c(aSC_y, aSC_m, aSC_o)*wC1 + c(aSE_y, aSE_m, aSE_o)*wE1 + wI2
+  wC2 ~ c(aCS_y, aCS_m, aCS_o)*wS1 + c(aCC_y, aCC_m, aCC_o)*wC1 + c(aCE_y, aCE_m, aCE_o)*wE1 + wI2
+  wE2 ~ c(aES_y, aES_m, aES_o)*wS1 + c(aEC_y, aEC_m, aEC_o)*wC1 + c(aEE_y, aEE_m, aEE_o)*wE1 + wI2
+  wS3 ~ c(aSS_y, aSS_m, aSS_o)*wS2 + c(aSC_y, aSC_m, aSC_o)*wC2 + c(aSE_y, aSE_m, aSE_o)*wE2 + wI3
+  wC3 ~ c(aCS_y, aCS_m, aCS_o)*wS2 + c(aCC_y, aCC_m, aCC_o)*wC2 + c(aCE_y, aCE_m, aCE_o)*wE2 + wI3
+  wE3 ~ c(aES_y, aES_m, aES_o)*wS2 + c(aEC_y, aEC_m, aEC_o)*wC2 + c(aEE_y, aEE_m, aEE_o)*wE2 + wI3
+
+  wS1 + wC1 + wE1 ~ wI1
+
+  #income within-person components: autoregressive
+  wI2 ~ wI1
+  wI3 ~ wI2
+  wI1 ~~ wI1
+  wI2 ~~ wI2
+  wI3 ~~ wI3
+
+  #within-wave residual covars
+  wS1 ~~ wC1 + wE1
+  wC1 ~~ wE1
+  wS2 ~~ wC2 + wE2
+  wC2 ~~ wE2
+  wS3 ~~ wC3 + wE3
+  wC3 ~~ wE3
+
+  #residual vars
+  wS1 ~~ wS1
+  wC1 ~~ wC1
+  wE1 ~~ wE1
+  wS2 ~~ wS2
+  wC2 ~~ wC2
+  wE2 ~~ wE2
+  wS3 ~~ wS3
+  wC3 ~~ wC3
+  wE3 ~~ wE3
+
+  #random intercepts on W1 covariates
+  RI_S + RI_C + RI_E + RI_I ~ AGE_c + FEMALE + EXTRAVERSION_c + NEUROTICISM_c +
+                              CONSCIENTIOUSNESS_c + EXPECT_GOOD_c
+
+  RI_S ~~ RI_S + RI_C + RI_E + RI_I
+  RI_C ~~ RI_C + RI_E + RI_I
+  RI_E ~~ RI_E + RI_I
+  RI_I ~~ RI_I
+'
+
+fit_riclpm_mg <- lavaan(riclpm3_mg,
+                        data          = gfs_us_RICLPM,
+                        group         = "AGE_GROUP",
+                        group.label   = c("Young (18-44)", "Middle (45-64)", "Older (65+)"),
+                        estimator     = "MLR",
+                        missing       = "ml.x",
+                        meanstructure = TRUE,
+                        int.ov.free   = TRUE)
+
+summary(fit_riclpm_mg, fit.measures = TRUE, standardized = TRUE)
 ```
 
 
-# Cross-national Analyses
+```{r}
+saveRDS(fit_riclpm_mg, here("output", "models", "fit_riclpm_multigroup_age.RDS"))
+```
 
+# Gorica test multigroup
+```{r}
+# H4c for current WB (prereg: weakens with age)
+H4c_cur <- "aCS_y > aCS_m; aCS_m > aCS_o"
+
+# H4c for expected WB (prereg: strengthens with age)
+H4c_exp <- "aES_y < aES_m; aES_m < aES_o"
+
+gorica_H4c_cur <- goric(fit_riclpm_mg, hypotheses = list(H4c_cur = H4c_cur),
+                        comparison = "complement", type = "gorica")
+gorica_H4c_exp <- goric(fit_riclpm_mg, hypotheses = list(H4c_exp = H4c_exp),
+                        comparison = "complement", type = "gorica")
+
+gorica_H4c_cur
+gorica_H4c_exp
+```
+
+# Exploratory (not preregistred)
+
+```{r}
+lavTestWald(fit_riclpm_mg, constraints = "aEC_y == aEC_m; aEC_m == aEC_o")
+lavTestWald(fit_riclpm_mg, constraints = "aCE_y == aCE_m; aCE_m == aCE_o")
+
+gorica_H4c_cur$result
+gorica_H4c_exp$result
+```
+
+Within-person paths between current and expected WB differ across age groups (current → expected: Wald χ²(2) = 17.80, p < .001; expected → current: χ²(2) = 10.96, p = .004). AKA: among young adults, higher than usual current WB (deviation from level/within-person comp.) predicted higher subsequent expected WB, whereas among middle-aged and older adults it predicted lower expected WB; expected WB predicted subsequent current WB more strongly in "young adults" (avg 31 so..with a grain of salt for young). 
+
+# Cross-national Analyses
+Still have yet to decide exploratory method so TBD
 
 
 

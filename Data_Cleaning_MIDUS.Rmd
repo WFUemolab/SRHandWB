@@ -8,36 +8,127 @@ date: "2026-10-01"
 knitr::opts_chunk$set(echo = TRUE)
 
 # load libraries 
+library(tidyverse)
+library(haven)
+library(lubridate)
 
+load(here("data", "MIDUS3", "DS0001", "36346-0001-Data.rda"))
 
-
-
-# load MIDUS 3 Raw Data
-load("data/MIDUS3/DS0001/MIDUS3_Data.rda")
-
-
+midus <- da36346.0001   
 ```
 
-# View 
+# Cleaning
+
+Our variables of interest are:
+Life evaluation past (future studies but including it here to keep a cleaned RDS): past (C1SQ2; ten years ago)
+Life evaluation now: current (C1SQ1)
+Life evaluation 10 years from now: future (C1SQ3)
+Self-Rated Health:  (C1PA1; excellent to poor) choosing not to dummy code, but may change later
+
+Optimism: Optimism (C1SOPTIM) is the sum of the three optimism items of the Life Orientation Test (LOT; Scheier & Carver, 1985), each rated 1–5 and reverse-scored by MIDUS (range 3–15; higher = more optimistic).
+
+Gender/Sex: Sex (C1PRSEX) is coded 0 = male, 1 = female
+
+Subjective income: Financial situation (C1SG1) is rated 0–10 
+
+Age: Age (C1PRAGE)
+
+Personality Traits (PTs)
+Extraversion: extraversion (C1SEXTRA)
+Neuroticism: Neuroticism (C1SNEURO)
+Conscientiousness: conscientiousness (C1SCONS1)
+PTs are means of Midlife Development Inventory adjective items (Lachman & Weaver, 1997), rated 1–4, such that higher values indicate higher trait levels.
 
 
+```{r}
+myMIDUS_sub <- midus %>%
+  select(M2ID,
+         C1SQ1, 
+         C1SQ3, 
+         C1SQ2,     
+         C1PA1,     
+         C1SOPTIM,   
+         C1PRSEX,
+         C1PRAGE,    
+         C1SG1,     
+         C1SEXTRA,   
+         C1SNEURO, 
+         C1SCONS1)  
 
-# select key variables
+# Confirm one row per person, store ID as text
+stopifnot(n_distinct(myMIDUS_sub$M2ID) == nrow(myMIDUS_sub))
+myMIDUS_sub <- myMIDUS_sub %>%
+  mutate(M2ID = format(M2ID, scientific = FALSE, trim = TRUE))
 
-# Variable Coding
+dim(myMIDUS_sub)
+glimpse(myMIDUS_sub)
+```
+```{r}
+# Helper, factor like "(3) GOOD" -> 3
+factor_to_num <- function(x) as.numeric(str_extract(as.character(x), "(?<=\\()\\d+(?=\\))"))
 
-for example  Convert -98 (Saw, skipped) to NA
-  x[x == 98] <- NA # Convert 98 (DK) to NA
-  x[x == 99] <- NA # Convert 99 (Refused) to NA
+myMIDUS_clean <- myMIDUS_sub %>%
+  #convert factors to numbers
+  mutate(
+    C1PA1   = factor_to_num(C1PA1),     # 1 = excellent to 5 = poor
+    C1PRSEX = factor_to_num(C1PRSEX)    # 1 = male, 2 = female
+  ) %>%
+  #out of range vals -> NA
+  mutate(
+    across(c(C1SQ1, C1SQ2, C1SQ3, C1SG1), ~ if_else(between(.x, 0, 10), .x, NA)),
+    C1PA1    = if_else(between(C1PA1, 1, 5),     C1PA1,    NA),
+    C1SOPTIM = if_else(between(C1SOPTIM, 3, 15), C1SOPTIM, NA),
+    across(c(C1SEXTRA, C1SNEURO, C1SCONS1), ~ if_else(between(.x, 1, 4), .x, NA)),
+    C1PRAGE  = if_else(C1PRAGE >= 18, C1PRAGE, NA),
+    C1PRSEX  = if_else(C1PRSEX %in% c(1, 2), C1PRSEX, NA)
+  ) %>%
+  #higher = more of the construct + names match GFS
+  transmute(
+    M2ID,
+    WB_TODAY          = C1SQ1,
+    WB_FIVEYRS        = C1SQ3,           # NOTE: 10-year horizon in MIDUS (5 in GFS)
+    WB_PAST           = C1SQ2,            # not used in RQ1; kept for future studies
+    PHYSICAL_HLTH     = 6 - C1PA1,        # reversed: 1 = poor ... 5 = excellent; not dummy-coding (so changes inference criteria)
+    EXPECT_GOOD       = C1SOPTIM,         # NOTE: LOT optimism, 3-15 (single 0-10 item in GFS)
+    FEMALE            = as.integer(C1PRSEX == 2),
+    AGE               = C1PRAGE,
+    SUBJECTIVE_INCOME = C1SG1,
+    EXTRAVERSION      = C1SEXTRA,
+    NEUROTICISM       = C1SNEURO,
+    CONSCIENTIOUSNESS = C1SCONS1
+  )
 
-# missing data
+# Checks
+count(myMIDUS_sub, C1PA1)
+count(myMIDUS_clean, PHYSICAL_HLTH)   # 5 should have the "(1) EXCELLENT" count
+count(myMIDUS_clean, FEMALE)
+summary(myMIDUS_clean)
+```
+# missing check
+```{r}
+# NA comparison: did the range checks remove anything?
+# Missing counts should be identical before (raw) and after (clean)
+tibble(
+  raw   = c("C1SQ1", "C1SQ3", "C1SQ2", "C1PA1", "C1SOPTIM", "C1PRSEX", "C1PRAGE",
+            "C1SG1", "C1SEXTRA", "C1SNEURO", "C1SCONS1"),
+  clean = c("WB_TODAY", "WB_FIVEYRS", "WB_PAST", "PHYSICAL_HLTH", "EXPECT_GOOD", "FEMALE",
+            "AGE", "SUBJECTIVE_INCOME", "EXTRAVERSION", "NEUROTICISM", "CONSCIENTIOUSNESS")
+) %>%
+  mutate(
+    na_raw   = map_int(raw,   ~ sum(is.na(myMIDUS_sub[[.x]]))),
+    na_clean = map_int(clean, ~ sum(is.na(myMIDUS_clean[[.x]]))),
+    match    = na_raw == na_clean
+  )
+```
 
 
-# Scale/Index
+# save
+```{r}
+saveRDS(myMIDUS_clean, here("data", "MIDUS3", "midus3_clean.RDS"))
 
+#sanity check
+check <- readRDS(here("data", "MIDUS3", "midus3_clean.RDS"))
+dim(check)       
+class(check$M2ID) 
+```
 
-
-# Outliers 
-
-
-# data transformation if needed 

@@ -19,6 +19,14 @@ myDF <- read_csv(here("data", "GFS", "gfs_all_countries_Y1_Y2_Y3.csv"))
 
 ```{r}
 head(myDF)
+
+table(myDF$ABUSED_Y1[myDF$COUNTRY == 8],  useNA = "always")       # Israel
+table(myDF$APPROVE_GOVT_Y1[myDF$COUNTRY == 4], useNA = "always")  # Egypt
+table(myDF$ABUSED_Y1[myDF$COUNTRY == 23], useNA = "always")       # Sweden (comparison)
+table(myDF$APPROVE_GOVT_Y1[myDF$COUNTRY == 23], useNA = "always")
+
+# sanity check that 4 and 8 are the right size (Egypt ~4,729, Israel ~3,669 in Wave 1)
+table(myDF$COUNTRY)
 ```
 
 # Cleaning
